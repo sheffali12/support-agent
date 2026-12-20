@@ -6,7 +6,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import List, Optional
 from langchain_groq import ChatGroq
-from langchain_community.embeddings.fastembed import FastEmbedEmbeddings
+from fastembed import TextEmbedding
+from langchain_core.embeddings import Embeddings
 from langchain_chroma import Chroma
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -83,7 +84,21 @@ EMPATHY_MESSAGES = {
     "hi": "मैं समझता हूँ कि यह परेशान करने वाला हो सकता है। मैं आपकी पूरी सहायता करने के लिए यहाँ हूँ।"
 }
 
-# ── 4. SUPPORT AGENT ────────────────────────────────────────────────────────
+# ── 4. EMBEDDINGS (fastembed / ONNX — no PyTorch, low memory) ───────────────
+
+class FastEmbedWrapper(Embeddings):
+    """Minimal LangChain-compatible wrapper around fastembed's TextEmbedding."""
+
+    def __init__(self, model_name: str = "sentence-transformers/all-MiniLM-L6-v2"):
+        self.model = TextEmbedding(model_name=model_name)
+
+    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+        return [vec.tolist() for vec in self.model.embed(texts)]
+
+    def embed_query(self, text: str) -> List[float]:
+        return next(iter(self.model.embed([text]))).tolist()
+
+# ── 5. SUPPORT AGENT ────────────────────────────────────────────────────────
 
 class SupportAgent:
 
@@ -91,7 +106,7 @@ class SupportAgent:
         self.pdf_path   = pdf_path
         self.store      = {}
         self.llm        = ChatGroq(model="llama-3.1-8b-instant", temperature=0.0)
-        self.embeddings = FastEmbedEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+        self.embeddings = FastEmbedWrapper("sentence-transformers/all-MiniLM-L6-v2")
         self.parser     = PydanticOutputParser(pydantic_object=StructuredResponse)
         self.vector_db  = self._setup_knowledge_base()
         self.chain      = self._setup_chain()
