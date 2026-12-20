@@ -6,7 +6,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import List, Optional
 from langchain_groq import ChatGroq
-from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_community.embeddings.fastembed import FastEmbedEmbeddings
 from langchain_chroma import Chroma
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -18,11 +18,11 @@ from langchain_classic.chains import create_history_aware_retriever, create_retr
 from langchain_classic.chains.combine_documents import create_stuff_documents_chain
 from contextlib import asynccontextmanager
 from gtts import gTTS                          # TTS
-from langdetect import detect                  #  language detection
+from langdetect import detect                  # language detection
 import io
 import uvicorn
 
-load_dotenv() 
+load_dotenv()
 
 # ── 1. RESPONSE SCHEMA ──────────────────────────────────────────────────────
 
@@ -83,18 +83,18 @@ EMPATHY_MESSAGES = {
     "hi": "मैं समझता हूँ कि यह परेशान करने वाला हो सकता है। मैं आपकी पूरी सहायता करने के लिए यहाँ हूँ।"
 }
 
-# ── 3. SUPPORT AGENT ────────────────────────────────────────────────────────
+# ── 4. SUPPORT AGENT ────────────────────────────────────────────────────────
 
 class SupportAgent:
 
     def __init__(self, pdf_path):
-        self.pdf_path  = pdf_path
-        self.store     = {}
-        self.llm       = ChatGroq(model="llama-3.1-8b-instant", temperature=0.0)
-        self.embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
-        self.parser    = PydanticOutputParser(pydantic_object=StructuredResponse)
-        self.vector_db = self._setup_knowledge_base()
-        self.chain     = self._setup_chain()
+        self.pdf_path   = pdf_path
+        self.store      = {}
+        self.llm        = ChatGroq(model="llama-3.1-8b-instant", temperature=0.0)
+        self.embeddings = FastEmbedEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+        self.parser     = PydanticOutputParser(pydantic_object=StructuredResponse)
+        self.vector_db  = self._setup_knowledge_base()
+        self.chain      = self._setup_chain()
 
     def _setup_knowledge_base(self):
         persist_dir = "./chroma_db"
@@ -188,7 +188,7 @@ Context: {context}"""),
             print(f"Logic Error: {e}")
             return {"error": "Failed to parse AI response. Please try again.", "detected_lang": detected, "sentiment": "neutral"}
 
-# ── 4. FASTAPI APP ───────────────────────────────────────────────────────────
+# ── 5. FASTAPI APP ───────────────────────────────────────────────────────────
 
 agent = None
 
@@ -208,22 +208,29 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ── 5. REQUEST MODELS ────────────────────────────────────────────────────────
+# ── 6. REQUEST MODELS ────────────────────────────────────────────────────────
 
 class ChatRequest(BaseModel):
     question:   str
     session_id: str = "default"
-    lang:       Optional[str] = None   # NEW: optional manual override ("en" | "hi")
+    lang:       Optional[str] = None   # optional manual override ("en" | "hi")
 
 class TTSRequest(BaseModel):
     text: str
     lang: str = "en"                   # "en" or "hi"
 
-# ── 6. ENDPOINTS ─────────────────────────────────────────────────────────────
+# ── 7. ENDPOINTS ─────────────────────────────────────────────────────────────
+
+@app.get("/")
+def health():
+    """Lightweight health check (also useful for waking a sleeping server)."""
+    return {"status": "ok", "agent_ready": agent is not None}
+
 
 @app.post("/chat")
-async def chat(request: ChatRequest):
-    """Main chat endpoint — accepts question + optional lang override."""
+def chat(request: ChatRequest):
+    """Main chat endpoint — accepts question + optional lang override.
+    Plain `def` so FastAPI runs the blocking LLM call in a thread pool."""
     if not agent:
         raise HTTPException(status_code=503, detail="Agent not initialized")
     response = agent.ask(request.question, request.session_id, request.lang)
@@ -242,7 +249,7 @@ async def detect_lang_endpoint(payload: dict):
 @app.post("/tts")
 async def text_to_speech(request: TTSRequest):
     """
-    NEW: Text-to-Speech endpoint.
+    Text-to-Speech endpoint.
     Accepts { text, lang } → returns audio/mpeg stream.
     lang: "en" → English, "hi" → Hindi
     """
@@ -265,7 +272,7 @@ async def text_to_speech(request: TTSRequest):
         raise HTTPException(status_code=500, detail=f"TTS error: {str(e)}")
 
 
-# ── 7. EMI CALCULATOR ENDPOINT 
+# ── 8. EMI CALCULATOR ENDPOINT ───────────────────────────────────────────────
 
 class EMIRequest(BaseModel):
     principal:     float = Field(description="Loan amount in rupees")
@@ -284,6 +291,9 @@ async def calculate_emi(request: EMIRequest):
     P = request.principal
     r = request.annual_rate / 12 / 100        # monthly interest rate
     n = int(request.tenure_years * 12)        # total months
+
+    if n <= 0:
+        raise HTTPException(status_code=400, detail="Tenure must be at least 1 month")
 
     # Standard EMI formula (reducing balance)
     emi = P * r * (1 + r) ** n / ((1 + r) ** n - 1)
